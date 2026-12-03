@@ -302,12 +302,24 @@ class IslandService : Service(), LifecycleOwner, SavedStateRegistryOwner {
                     }
                 }
             } else {
-                val line = listOfNotNull(
-                    time.takeIf { showClock },
-                    "$battery%".takeIf { showBattery },
-                    "♪".takeIf { showMusic && playing }
-                ).joinToString("  ")
-                BasicText(line, style = TextStyle(color = Color.White, fontSize = 13.sp))
+                Row(
+    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
+    horizontalArrangement = Arrangement.SpaceBetween,
+    verticalAlignment = Alignment.CenterVertically
+) {
+    BasicText(
+        if (showClock) time else "",
+        style = TextStyle(color = Color.White, fontSize = 13.sp)
+    )
+    BasicText(
+        if (showMusic && playing) "♪" else "",
+        style = TextStyle(color = Color.White, fontSize = 13.sp)
+    )
+    BasicText(
+        if (showBattery) "$battery%" else "",
+        style = TextStyle(color = Color.White, fontSize = 13.sp)
+    )
+                }
             }
         }
     }

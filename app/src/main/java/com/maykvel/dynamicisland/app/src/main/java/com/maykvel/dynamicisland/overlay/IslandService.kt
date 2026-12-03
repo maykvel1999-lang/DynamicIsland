@@ -1,6 +1,8 @@
 package com.maykvel.dynamicisland.overlay
 
 import android.app.Notification
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service

@@ -4,10 +4,16 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
@@ -17,10 +23,12 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
@@ -33,6 +41,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
@@ -54,6 +63,8 @@ class IslandService : Service(), LifecycleOwner, SavedStateRegistryOwner {
     private lateinit var windowManager: WindowManager
     private lateinit var layoutParams: WindowManager.LayoutParams
     private var overlayView: ComposeView? = null
+    private var mediaController: MediaController? = null
+    private var dragging = false
 
     private val lifecycleRegistry = LifecycleRegistry(this)
     private val savedStateRegistryController = SavedStateRegistryController.create(this)
@@ -96,7 +107,8 @@ class IslandService : Service(), LifecycleOwner, SavedStateRegistryOwner {
         }
     }
 
-    private fun prefs() = getSharedPreferences("island_prefs", Context.MODE_PRIVATE)
+    private fun prefs(): SharedPreferences =
+        getSharedPreferences("island_prefs", Context.MODE_PRIVATE)
 
     private fun showIsland() {
         layoutParams = WindowManager.LayoutParams(
@@ -128,23 +140,69 @@ class IslandService : Service(), LifecycleOwner, SavedStateRegistryOwner {
         return bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
     }
 
+    private fun pickController(): MediaController? {
+        return try {
+            val msm = getSystemService(MEDIA_SESSION_SERVICE) as MediaSessionManager
+            val sessions = msm.getActiveSessions(ComponentName(this, MediaListener::class.java))
+            sessions.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }
+                ?: sessions.firstOrNull()
+        } catch (e: SecurityException) {
+            null
+        }
+    }
+
+    private fun applyPosition(x: Int, y: Int) {
+        if (dragging) return
+        if (layoutParams.x != x || layoutParams.y != y) {
+            layoutParams.x = x
+            layoutParams.y = y
+            overlayView?.let { windowManager.updateViewLayout(it, layoutParams) }
+        }
+    }
+
     @Composable
     private fun Island() {
         var expanded by remember { mutableStateOf(false) }
         var time by remember { mutableStateOf("") }
         var battery by remember { mutableStateOf(0) }
+        var showClock by remember { mutableStateOf(true) }
+        var showBattery by remember { mutableStateOf(true) }
+        var showMusic by remember { mutableStateOf(true) }
+        var widthDp by remember { mutableStateOf(120) }
+        var heightDp by remember { mutableStateOf(34) }
+        var hasMusic by remember { mutableStateOf(false) }
+        var playing by remember { mutableStateOf(false) }
+        var title by remember { mutableStateOf("") }
+        var artist by remember { mutableStateOf("") }
 
         LaunchedEffect(Unit) {
             val format = SimpleDateFormat("HH:mm", Locale.getDefault())
             while (true) {
+                val p = prefs()
                 time = format.format(Date())
                 battery = readBattery()
+                showClock = p.getBoolean("show_clock", true)
+                showBattery = p.getBoolean("show_battery", true)
+                showMusic = p.getBoolean("show_music", true)
+                widthDp = p.getInt("w", 120)
+                heightDp = p.getInt("h", 34)
+                applyPosition(p.getInt("x", 0), p.getInt("y", 20))
+
+                val c = if (showMusic) pickController() else null
+                mediaController = c
+                hasMusic = c != null
+                title = c?.metadata?.getString(MediaMetadata.METADATA_KEY_TITLE) ?: ""
+                artist = c?.metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: ""
+                playing = c?.playbackState?.state == PlaybackState.STATE_PLAYING
+
                 delay(1000)
             }
         }
 
+        val musicVisible = showMusic && hasMusic
+
         val width by animateDpAsState(
-            targetValue = if (expanded) 300.dp else 120.dp,
+            targetValue = if (expanded) 300.dp else widthDp.dp,
             animationSpec = spring(
                 dampingRatio = Spring.DampingRatioMediumBouncy,
                 stiffness = Spring.StiffnessMedium
@@ -152,7 +210,7 @@ class IslandService : Service(), LifecycleOwner, SavedStateRegistryOwner {
             label = "width"
         )
         val height by animateDpAsState(
-            targetValue = if (expanded) 90.dp else 34.dp,
+            targetValue = if (expanded) (if (musicVisible) 140.dp else 90.dp) else heightDp.dp,
             animationSpec = spring(
                 dampingRatio = Spring.DampingRatioMediumBouncy,
                 stiffness = Spring.StiffnessMedium
@@ -170,6 +228,7 @@ class IslandService : Service(), LifecycleOwner, SavedStateRegistryOwner {
                 }
                 .pointerInput(Unit) {
                     detectDragGesturesAfterLongPress(
+                        onDragStart = { dragging = true },
                         onDrag = { change, dragAmount ->
                             change.consume()
                             layoutParams.x += dragAmount.x.toInt()
@@ -181,22 +240,74 @@ class IslandService : Service(), LifecycleOwner, SavedStateRegistryOwner {
                                 .putInt("x", layoutParams.x)
                                 .putInt("y", layoutParams.y)
                                 .apply()
-                        }
+                            dragging = false
+                        },
+                        onDragCancel = { dragging = false }
                     )
                 },
             contentAlignment = Alignment.Center
         ) {
             if (expanded) {
-                Row(
-                    modifier = Modifier.width(240.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier.width(260.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    BasicText(time, style = TextStyle(color = Color.White, fontSize = 28.sp))
-                    BasicText("$battery%", style = TextStyle(color = Color.White, fontSize = 22.sp))
+                    Row(
+                        modifier = Modifier.width(260.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (showClock) {
+                            BasicText(time, style = TextStyle(color = Color.White, fontSize = 28.sp))
+                        }
+                        if (showBattery) {
+                            BasicText("$battery%", style = TextStyle(color = Color.White, fontSize = 22.sp))
+                        }
+                    }
+                    if (musicVisible) {
+                        BasicText(
+                            text = "$title — $artist",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = TextStyle(color = Color.White, fontSize = 14.sp)
+                        )
+                        Row(
+                            modifier = Modifier.width(200.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            BasicText(
+                                text = "⏮",
+                                modifier = Modifier.clickable {
+                                    mediaController?.transportControls?.skipToPrevious()
+                                },
+                                style = TextStyle(color = Color.White, fontSize = 26.sp)
+                            )
+                            BasicText(
+                                text = if (playing) "⏸" else "▶",
+                                modifier = Modifier.clickable {
+                                    if (playing) mediaController?.transportControls?.pause()
+                                    else mediaController?.transportControls?.play()
+                                },
+                                style = TextStyle(color = Color.White, fontSize = 26.sp)
+                            )
+                            BasicText(
+                                text = "⏭",
+                                modifier = Modifier.clickable {
+                                    mediaController?.transportControls?.skipToNext()
+                                },
+                                style = TextStyle(color = Color.White, fontSize = 26.sp)
+                            )
+                        }
+                    }
                 }
             } else {
-                BasicText(time, style = TextStyle(color = Color.White, fontSize = 13.sp))
+                val line = listOfNotNull(
+                    time.takeIf { showClock },
+                    "$battery%".takeIf { showBattery },
+                    "♪".takeIf { showMusic && playing }
+                ).joinToString("  ")
+                BasicText(line, style = TextStyle(color = Color.White, fontSize = 13.sp))
             }
         }
     }

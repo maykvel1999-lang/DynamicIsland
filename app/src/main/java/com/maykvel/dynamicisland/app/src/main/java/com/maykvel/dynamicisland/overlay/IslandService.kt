@@ -4,9 +4,11 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
+import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
 import android.view.Gravity
@@ -15,16 +17,24 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -34,10 +44,15 @@ import androidx.savedstate.SavedStateRegistry
 import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class IslandService : Service(), LifecycleOwner, SavedStateRegistryOwner {
 
     private lateinit var windowManager: WindowManager
+    private lateinit var layoutParams: WindowManager.LayoutParams
     private var overlayView: ComposeView? = null
 
     private val lifecycleRegistry = LifecycleRegistry(this)
@@ -81,8 +96,10 @@ class IslandService : Service(), LifecycleOwner, SavedStateRegistryOwner {
         }
     }
 
+    private fun prefs() = getSharedPreferences("island_prefs", Context.MODE_PRIVATE)
+
     private fun showIsland() {
-        val params = WindowManager.LayoutParams(
+        layoutParams = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
@@ -92,7 +109,8 @@ class IslandService : Service(), LifecycleOwner, SavedStateRegistryOwner {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = 20
+            x = prefs().getInt("x", 0)
+            y = prefs().getInt("y", 20)
         }
 
         val view = ComposeView(this).apply {
@@ -101,13 +119,30 @@ class IslandService : Service(), LifecycleOwner, SavedStateRegistryOwner {
             setContent { Island() }
         }
         overlayView = view
-        windowManager.addView(view, params)
+        windowManager.addView(view, layoutParams)
         lifecycleRegistry.currentState = Lifecycle.State.RESUMED
+    }
+
+    private fun readBattery(): Int {
+        val bm = getSystemService(BATTERY_SERVICE) as BatteryManager
+        return bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
     }
 
     @Composable
     private fun Island() {
         var expanded by remember { mutableStateOf(false) }
+        var time by remember { mutableStateOf("") }
+        var battery by remember { mutableStateOf(0) }
+
+        LaunchedEffect(Unit) {
+            val format = SimpleDateFormat("HH:mm", Locale.getDefault())
+            while (true) {
+                time = format.format(Date())
+                battery = readBattery()
+                delay(1000)
+            }
+        }
+
         val width by animateDpAsState(
             targetValue = if (expanded) 300.dp else 120.dp,
             animationSpec = spring(
@@ -130,8 +165,40 @@ class IslandService : Service(), LifecycleOwner, SavedStateRegistryOwner {
                 .width(width)
                 .height(height)
                 .background(Color.Black, RoundedCornerShape(24.dp))
-                .clickable { expanded = !expanded }
-        )
+                .pointerInput(Unit) {
+                    detectTapGestures(onTap = { expanded = !expanded })
+                }
+                .pointerInput(Unit) {
+                    detectDragGesturesAfterLongPress(
+                        onDrag = { change, dragAmount ->
+                            change.consume()
+                            layoutParams.x += dragAmount.x.toInt()
+                            layoutParams.y += dragAmount.y.toInt()
+                            overlayView?.let { windowManager.updateViewLayout(it, layoutParams) }
+                        },
+                        onDragEnd = {
+                            prefs().edit()
+                                .putInt("x", layoutParams.x)
+                                .putInt("y", layoutParams.y)
+                                .apply()
+                        }
+                    )
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            if (expanded) {
+                Row(
+                    modifier = Modifier.width(240.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BasicText(time, style = TextStyle(color = Color.White, fontSize = 28.sp))
+                    BasicText("$battery%", style = TextStyle(color = Color.White, fontSize = 22.sp))
+                }
+            } else {
+                BasicText(time, style = TextStyle(color = Color.White, fontSize = 13.sp))
+            }
+        }
     }
 
     override fun onDestroy() {
